@@ -184,9 +184,12 @@ function fieldError(field: string) {
       </label>
 
       <label class="k8s-deploy-field">
-        <span>节点网口<b>*</b></span>
-        <input v-model="form.networkInterface" type="text" placeholder="eth0" />
-        <em class="k8s-deploy-hint">用于节点间通信和容器网络承载的物理网卡名称。</em>
+        <span>节点网口（可选）</span>
+        <input v-model="form.networkInterface" type="text" placeholder="如 bond0.1113，留空自动识别" />
+        <em class="k8s-deploy-hint">
+          仅用于预检核对网卡是否存在；留空时按节点 IP 自动识别。bond + VLAN 设备可直接写
+          <code>bond0.1113</code> 或 <code>bond0.1113@bond0</code>。
+        </em>
         <em v-if="fieldError('networkInterface')" class="k8s-deploy-error">{{ fieldError('networkInterface') }}</em>
       </label>
 

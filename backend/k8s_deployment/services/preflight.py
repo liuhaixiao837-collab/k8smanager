@@ -2323,6 +2323,32 @@ def _check_etcd_network(deployment, sessions, reachable):
     )
 
 
+def _interface_for_ip(session, ip):
+    """按节点 IP 反查承载它的网卡名。
+
+    参数：`session` 表示节点会话；`ip` 表示节点 IP 字面量。
+    返回：返回网卡名；命令失败或查不到时返回空串。
+    副作用：在节点上执行一次只读的 ``ip -o -f inet addr show``。
+    """
+    try:
+        address = ipaddress.ip_address(str(ip))
+    except ValueError:
+        return ''
+    ok, out, _err = session.run('ip -o -f inet addr show')
+    if not ok:
+        return ''
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        try:
+            if ipaddress.ip_address(parts[3].split('/')[0]) == address:
+                return parts[1]
+        except ValueError:
+            continue
+    return ''
+
+
 def _check_network(deployment, sessions, reachable):
     """检查项 8：网卡与节点间 TCP 互通。
 
@@ -2340,20 +2366,26 @@ def _check_network(deployment, sessions, reachable):
     if not reachable:
         return _skipped_without_nodes('network', sessions)
 
-    interface = str(deployment.network_interface or '').strip()
+    # 网口只是预检项：kubeasz 的 inventory/配置里并不写它（compiler 零引用），
+    # 留空表示按节点 IP 自动识别；`bond0.1113@bond0` 这类 iproute2 写法取前半段。
+    interface = str(deployment.network_interface or '').strip().split('@', 1)[0].strip()
     # 网卡名会被拼进远程命令，先做白名单校验，避免命令注入。
-    if not re.match(r'^[A-Za-z0-9_.:@-]+$', interface):
+    if interface and not re.match(r'^[A-Za-z0-9_.:@-]+$', interface):
         return _make_check(
             'network', CHECK_TITLES['network'], 'failed',
             f'节点网口名称「{interface}」不合法，只允许字母、数字与 _ . : @ -',
             {'network_interface': interface}, nodes=reachable,
         )
 
-    command = _interface_state_command(interface)
+    command = _interface_state_command(interface) if interface else ''
     detail = {'network_interface': interface}
     nodes_detail = {}
     missing = []
+    auto_notes = []
     for ip in reachable:
+        if not interface:
+            nodes_detail[ip] = {'ok': True, 'interface_state': 'AUTO', 'message': '未指定网口，按节点 IP 自动识别'}
+            continue
         ok, out, err = sessions[ip].run(command)
         if not ok:
             message = f'无法检查网卡：{out or err or "无输出"}'
@@ -2367,9 +2399,17 @@ def _check_network(deployment, sessions, reachable):
             nodes_detail[ip] = {'ok': False, 'interface_state': 'DOWN', 'message': message}
             missing.append(f'{ip}：{message}')
         else:
-            message = f'网卡 {interface} 在节点上不存在，请确认网口名称'
-            nodes_detail[ip] = {'ok': False, 'interface_state': 'MISSING', 'message': message}
-            missing.append(f'{ip}：{message}')
+            detected = _interface_for_ip(sessions[ip], ip)
+            if detected:
+                auto_notes.append(f'{ip} → {detected}')
+                nodes_detail[ip] = {
+                    'ok': True, 'interface_state': 'AUTO', 'detected': detected,
+                    'message': f'网卡 {interface} 不存在，已按节点 IP 自动识别为 {detected}',
+                }
+            else:
+                message = f'网卡 {interface} 在节点上不存在，且无法按节点 IP 自动识别，请确认网口名称'
+                nodes_detail[ip] = {'ok': False, 'interface_state': 'MISSING', 'message': message}
+                missing.append(f'{ip}：{message}')
 
     # 顺带把节点的网段记下来，供网段合法性检查复用（命令结果在会话内有缓存）。
     prefixes = {}
@@ -2412,16 +2452,24 @@ def _check_network(deployment, sessions, reachable):
         return _make_check(
             'network', CHECK_TITLES['network'], 'failed', '；'.join(missing), detail, nodes=list(nodes_detail.keys()),
         )
-    if tcp_failures:
+    if auto_notes or tcp_failures:
+        parts = []
+        if auto_notes:
+            parts.append('网口名与节点实际不一致，已按节点 IP 自动识别：' + '；'.join(auto_notes))
+        if tcp_failures:
+            parts.append('存在 TCP 不通的节点组合：' + '；'.join(tcp_failures))
         return _make_check(
-            'network', CHECK_TITLES['network'], 'warned',
-            '网卡检查通过，但存在 TCP 不通的节点组合：' + '；'.join(tcp_failures),
+            'network', CHECK_TITLES['network'], 'warned', '；'.join(parts),
             detail, nodes=list(nodes_detail.keys()),
         )
+    if not interface:
+        summary = (f'{len(nodes_detail)} 台节点未指定网口（按节点 IP 自动识别），'
+                   f'{len(checked_pairs)} 组节点对的双向 TCP 均可达')
+    else:
+        summary = (f'{len(nodes_detail)} 台节点的网卡 {interface} 均为 UP，'
+                   f'{len(checked_pairs)} 组节点对的双向 TCP 均可达')
     return _make_check(
-        'network', CHECK_TITLES['network'], 'passed',
-        f'{len(nodes_detail)} 台节点的网卡 {interface} 均为 UP，'
-        f'{len(checked_pairs)} 组节点对的双向 TCP 均可达',
+        'network', CHECK_TITLES['network'], 'passed', summary,
         detail, nodes=list(nodes_detail.keys()),
     )
 

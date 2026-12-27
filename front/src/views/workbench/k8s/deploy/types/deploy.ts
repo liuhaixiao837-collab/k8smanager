@@ -140,6 +140,7 @@ export type DeploySystemGroup = {
 export const CNI_PLUGIN_OPTIONS = [
   { value: 'calico', label: 'Calico' },
   { value: 'flannel', label: 'Flannel' },
+  { value: 'cilium', label: 'Cilium' },
 ]
 
 /**
@@ -442,7 +443,7 @@ export function createClusterDeployForm(): ClusterDeployForm {
     cniPlugin: CNI_PLUGIN_OPTIONS[0].value,
     podCidr: DEFAULT_POD_CIDR,
     serviceCidr: DEFAULT_SERVICE_CIDR,
-    networkInterface: 'eth0',
+    networkInterface: '',
     nodeNaming: 'auto',
     highAvailable: false,
     autoRoles: true,
@@ -703,9 +704,7 @@ export function validateClusterDeployStep(
   if (!form.k8sVersion) errors.k8sVersion = '请选择 Kubernetes 版本。'
   if (!form.osImage) errors.osImage = '请选择操作系统。'
   if (!form.cniPlugin) errors.cniPlugin = '请选择容器网络插件。'
-  if (!form.networkInterface.trim()) {
-    errors.networkInterface = '请输入节点网口名称。'
-  }
+  // 节点网口可选：留空时预检按节点 IP 自动识别，这里不再强制填写。
   if (form.useCustomDataDir) {
     const dataDir = form.dataDir.trim()
     if (!dataDir) errors.dataDir = '勾选自定义数据目录后必须填写路径。'

@@ -143,7 +143,7 @@ class MissingAddonArtifactsTest(TestCase):
     def test_unknown_plugin_is_not_checked(self):
         """插件名不在已知映射里时不猜，留着让 Worker 侧的预检去报。"""
         self.read(manifest(FULL_IMAGES))
-        missing, reason = artifacts.missing_addon_artifacts('9.9.9', cni_plugin='cilium')
+        missing, reason = artifacts.missing_addon_artifacts('9.9.9', cni_plugin='antrea')
         self.assertEqual((missing, reason), ([], ''))
 
     def test_metrics_server_missing_is_reported(self):
