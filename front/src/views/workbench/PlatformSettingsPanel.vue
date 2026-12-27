@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { Cloud, Container, DatabaseBackup, Edit3, Eye, EyeOff, GitBranch, Plus, RefreshCw, ServerCog, ShieldCheck, SlidersHorizontal, Terminal, Upload } from 'lucide-vue-next'
 import { computed, reactive, ref, watch } from 'vue'
 
@@ -11,6 +11,7 @@ import { useAuthStore } from '../../stores/auth'
 import { usePlatformStore } from '../../stores/platform'
 import { localAssetUrl, requireLocalAssetUrl } from '../../utils/localAssets'
 import PlatformSecuritySettings from './PlatformSecuritySettings.vue'
+import K8sRegistrySettingsPanel from './K8sRegistrySettingsPanel.vue'
 
 type SettingRow = {
   id?: number
@@ -153,7 +154,7 @@ const settings = computed(() => ({
 }))
 
 const platformValue = computed(() => ({
-  name: 'Ongrid',
+  name: '',
   logo_url: '/assets/brand/logo.svg',
   ...(settings.value.platform?.value || {}),
 }))
@@ -865,6 +866,8 @@ watch(() => props.items, () => {
         {{ tab.name }}
       </button>
     </nav>
+
+    <K8sRegistrySettingsPanel v-if="activeTab === 'basic'" />
 
     <div v-if="activeTab === 'basic'" class="platform-settings-grid">
       <section class="platform-settings-card">

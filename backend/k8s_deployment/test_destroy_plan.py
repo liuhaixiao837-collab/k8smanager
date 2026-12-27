@@ -213,7 +213,7 @@ class ComponentsForTest(SimpleTestCase):
 
     def test_unknown_plugin_still_lists_the_shared_directories(self):
         """插件认不出来时只列公共目录，而不是猜一个插件的路径。"""
-        plan = plan_for(make_deployment(nodes=[('node',)], cni_plugin='cilium'))
+        plan = plan_for(make_deployment(nodes=[('node',)], cni_plugin='antrea'))
         self.assertEqual(component(plan, 'cni')['paths'], ['/etc/cni/', '/var/lib/cni/'])
 
     def test_scope_counts_the_nodes_that_actually_carry_the_role(self):

@@ -421,6 +421,8 @@ class K8sDeploymentCreateSerializer(serializers.ModelSerializer):
             # 缺了会抛 KeyError（HTTP 500）。显式给默认值，顺带让请求快照里也是补全后的值。
             'topology_mode': {'required': False, 'default': 'aio'},
             'node_naming': {'required': False, 'default': 'auto'},
+            # 网口只是预检项：kubeasz 的 inventory/配置里并不写它，留空表示按节点 IP 自动识别。
+            'network_interface': {'required': False, 'allow_blank': True, 'default': ''},
             # 同一原因：``validate()`` 里要取这两个键判模式与地址，缺了就是 500。
             'lb_mode': {'required': False, 'default': 'none'},
             'lb_vip': {'required': False, 'allow_blank': True, 'default': ''},

@@ -810,9 +810,22 @@ class RunPreflightTest(PreflightBaseTest):
         self.assertEqual(check['status'], 'warned')
         self.assertIn('守时服务', check['message'])
 
-    def test_network_interface_missing_is_hard_failure(self):
-        """网卡不存在时判硬失败。"""
+    def test_network_interface_missing_falls_back_to_auto_detect(self):
+        """网卡名不存在但能按节点 IP 自动识别时只给警告，不再阻断部署。
+
+        bond + VLAN 这类设备在 iproute2 里显示成 ``bond0.1113@bond0``，配置里
+        写死 eth0 属于常见误填；只要节点 IP 落在某块 UP 的网卡上就不该判硬失败。
+        """
         responder = make_responder(link=('IFACE_MISSING\n', ''))
+        report = self.run_with_ssh(responses={'192.168.1.94': responder})
+        self.assertTrue(report['ok'], report['hard_failures'])
+        check = self.check_of(report, 'network')
+        self.assertEqual(check['status'], 'warned')
+        self.assertIn('自动识别', check['message'])
+
+    def test_network_interface_missing_and_undetectable_is_hard_failure(self):
+        """网卡名不存在、且按节点 IP 也识别不出承载网卡时才判硬失败。"""
+        responder = make_responder(link=('IFACE_MISSING\n', ''), addr=('', ''))
         report = self.run_with_ssh(responses={'192.168.1.94': responder})
         self.assertFalse(report['ok'])
         check = self.check_of(report, 'network')

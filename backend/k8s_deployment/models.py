@@ -78,6 +78,7 @@ class K8sDeployment(TimeStampedModel):
     CNI_PLUGINS = [
         ('calico', 'Calico'),
         ('flannel', 'Flannel'),
+        ('cilium', 'Cilium'),
     ]
 
     organization = models.ForeignKey(
@@ -120,7 +121,9 @@ class K8sDeployment(TimeStampedModel):
     os_version = models.CharField(max_length=80, verbose_name='操作系统版本')
     topology_mode = models.CharField(max_length=16, choices=TOPOLOGY_MODES, default='aio', verbose_name='拓扑模式')
     node_naming = models.CharField(max_length=16, choices=NODE_NAMINGS, default='auto', verbose_name='节点命名模式')
-    network_interface = models.CharField(max_length=80, default='eth0', verbose_name='节点网口')
+    # 留空表示「按节点 IP 自动识别」：kubeasz 的 inventory 与配置里并不写这个字段，
+    # 它只被预检用来核对网卡是否存在，所以默认值不再钉成 eth0。
+    network_interface = models.CharField(max_length=80, default='', blank=True, verbose_name='节点网口')
     data_dir_enabled = models.BooleanField(default=False, verbose_name='启用自定义数据目录')
     data_dir = models.CharField(max_length=240, blank=True, verbose_name='数据目录路径')
     # 默认勾选：机器上有上一次安装的残留时，平台先清掉再装（典型是 94 上那次 ——

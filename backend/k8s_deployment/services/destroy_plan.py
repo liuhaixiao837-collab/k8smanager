@@ -1,4 +1,4 @@
-"""清理集群的组件清单与实时进度解析。
+﻿"""清理集群的组件清单与实时进度解析。
 
 清理只跑一条命令（``ezctl destroy <slug>``，底下是 ``playbooks/99.clean.yml``），
 它不像部署那样有七个可以分步记账的阶段。但操作员真正想知道的是「节点上的东西清到哪了」，
@@ -117,6 +117,7 @@ DEFAULT_PATHS = {
 CNI_PATHS = {
     'calico': ['/etc/calico/', '/var/lib/calico/', '/var/log/calico/'],
     'flannel': ['/run/flannel/'],
+    'cilium': ['/etc/cilium/', '/var/run/cilium/', '/var/lib/cilium/'],
 }
 
 
