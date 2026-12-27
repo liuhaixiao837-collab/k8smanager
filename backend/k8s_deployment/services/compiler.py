@@ -1345,6 +1345,15 @@ def compile_cluster(deployment, nodes, credentials, kubeasz_root=None, install_s
         )
 
     variables = read_kubeasz_variables(root)
+    # 源码树里带了该操作系统的离线安装包时优先离线：内网 apt/yum 源常不可达，
+    # 装系统包那一步会直接失败。离线包在制品源里是可选的，没有就退回在线方式。
+    if install_source == 'online':
+        system_token = f"{str(deployment.os_type or '').strip().lower()}_{str(deployment.os_version or '').split('.')[0]}"
+        package_dir = root / 'down' / 'packages'
+        if package_dir.is_dir() and any(
+            item.name.lower() == f'{system_token}.tgz' for item in package_dir.iterdir()
+        ):
+            install_source = 'offline'
     template_name = select_hosts_template(nodes, deployment.topology_mode)
     hosts_text = render_hosts(
         (root / template_name).read_text(encoding='utf-8'),

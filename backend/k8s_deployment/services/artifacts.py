@@ -1,4 +1,4 @@
-"""从 OSS 获取 kubeasz 制品：清单读取、下载与 SHA-256 校验、内容寻址缓存、源码解压自检。
+﻿"""从 OSS 获取 kubeasz 制品：清单读取、下载与 SHA-256 校验、内容寻址缓存、源码解压自检。
 
 制品由 ``ops/management/commands/sync_kubeasz_artifacts.py`` 同步到 OSS，目录约定为::
 
@@ -20,8 +20,10 @@ ansible 跑到一半才报一个看不懂的错。
 
 import hashlib
 import io
+import json
 import os
 import shutil
+import tarfile
 import time
 import zipfile
 from pathlib import Path
@@ -181,13 +183,82 @@ def read_json(bucket, key):
         raise ArtifactError(f'OSS 对象不是合法 JSON：{key}') from exc
 
 
+def local_root():
+    """返回本地制品源根目录；未配置或目录不存在时返回 None。
+
+    参数：无。
+    返回：返回 ``Path`` 或 ``None``。
+    副作用：只读配置与目录状态。
+    """
+    from django.conf import settings as dj_settings
+
+    raw = str(getattr(dj_settings, 'K8S_DEPLOY_ARTIFACT_LOCAL_DIR', '') or '').strip()
+    if not raw:
+        return None
+    root = Path(raw)
+    return root if root.is_dir() else None
+
+
+def local_source_archive(release):
+    """在本地制品源里找某个版本的 kubeasz 源码包。
+
+    参数：`release` 表示 kubeasz 版本号。
+    返回：返回 ``Path`` 或 ``None``（支持 .tar.gz / .tgz / .zip）。
+    副作用：只读目录。
+    """
+    root = local_root()
+    if root is None:
+        return None
+    version = clean_version(release)
+    source_dir = root / 'releases' / version / 'source'
+    for name in (f'kubeasz-{version}.tar.gz', f'kubeasz-{version}.tgz', f'kubeasz-{version}.zip'):
+        candidate = source_dir / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _extract_local_archive(archive, destination, wipe=True):
+    """解压本地源码包（tar.gz/tgz/zip）到目标目录。
+
+    参数：`archive` 表示归档路径；`destination` 表示目标目录；`wipe` 表示是否先清空目标。
+    返回：无返回值。
+    副作用：删除并写入目标目录内的文件。
+    """
+    archive = Path(archive)
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    if wipe:
+        _clear_tree_contents(destination, keep=(CLUSTERS_LINK_NAME,))
+    if archive.name.endswith('.zip'):
+        _extract_zip(archive, destination, wipe=False)
+        return
+    with tarfile.open(archive, 'r:*') as tar:
+        # filter='data'（Python 3.12+）拒绝绝对路径与 .. 穿越；老解释器没有该参数时退回默认行为。
+        try:
+            tar.extractall(destination, filter='data')
+        except TypeError:
+            tar.extractall(destination)
+
+
 def artifact_index(bucket=None):
     """读取 OSS 上的 kubeasz 制品总览。
 
     参数：`bucket` 表示 OSS Bucket 客户端，传 None 时自动构造。
     返回：返回 index.json 解析后的字典。
     副作用：发起一次网络读取，不修改 OSS 上的任何对象。
+
+    配置了 ``K8S_DEPLOY_ARTIFACT_LOCAL_DIR`` 且目录里有 index.json 时优先用本地文件：
+    内网自备的 kubeasz 版本不在上游 OSS 里，不能因为「OSS 上没有」就部署不了。
     """
+    local = local_root()
+    if local is not None:
+        local_index = local / 'index.json'
+        if local_index.is_file():
+            try:
+                return json.loads(local_index.read_text(encoding='utf-8'))
+            except (OSError, ValueError) as exc:
+                raise ArtifactError(f'本地制品索引不是合法 JSON：{local_index}') from exc
     bucket = bucket or oss_bucket()
     config = oss_config()
     return read_json(bucket, f'{base_dir(config)}/index.json')
@@ -199,10 +270,20 @@ def release_manifest(release, bucket=None):
     参数：`release` 表示 kubeasz 版本号；`bucket` 表示 OSS Bucket 客户端，传 None 时自动构造。
     返回：返回 manifest.json 解析后的字典。
     副作用：发起一次网络读取，不修改 OSS 上的任何对象。
+
+    与 ``artifact_index`` 一致：本地制品源里存在该版本清单时优先使用。
     """
+    version = clean_version(release)
+    local = local_root()
+    if local is not None:
+        local_manifest = local / 'releases' / version / 'manifest.json'
+        if local_manifest.is_file():
+            try:
+                return json.loads(local_manifest.read_text(encoding='utf-8'))
+            except (OSError, ValueError) as exc:
+                raise ArtifactError(f'本地制品清单不是合法 JSON：{local_manifest}') from exc
     bucket = bucket or oss_bucket()
     config = oss_config()
-    version = clean_version(release)
     return read_json(bucket, f'{base_dir(config)}/releases/{version}/manifest.json')
 
 
@@ -226,6 +307,7 @@ def supported_system_tokens(release, bucket=None):
 ADDON_IMAGE_PATTERNS = {
     'calico': ('calico',),
     'flannel': ('flannel',),
+    'cilium': ('cilium',),
     'metrics_server': ('metrics-server',),
     'ingress': ('ingress-nginx',),
 }
@@ -686,6 +768,37 @@ def ensure_kubeasz_source(release, deployment=None, bucket=None, root=None, on_p
         if recorded.get('release') == version and not _validate_source_layout(target):
             return target
 
+    # 本地制品源优先：内网自备的 kubeasz 版本（例如 3.7.1）不在上游 OSS，
+    # 由运维把源码包放到 <local>/releases/<ver>/source/ 下即可部署。
+    local_archive = local_source_archive(version)
+    if local_archive is not None:
+        digest = sha256_file(local_archive)
+        _extract_local_archive(local_archive, target, wipe=not preview)
+        missing_local = _validate_source_layout(target)
+        if missing_local:
+            raise ArtifactError(
+                f'本地 kubeasz {version} 源码包结构不完整，缺少：{"、".join(missing_local)}。'
+                f'请检查 {local_archive}。'
+            )
+        if not preview:
+            try:
+                from . import private_registry
+                registry_target = private_registry.codecare_target()
+                if registry_target.is_external:
+                    private_registry.rewrite_kubeasz_tree(target, registry_target)
+            except Exception:
+                pass
+            write_marker(target / SOURCE_MARKER_NAME, {
+                'release': version,
+                'source_key': f'local:{local_archive.name}',
+                'source_sha256': digest,
+            })
+        record_artifact_use(
+            deployment, version, f'local:{local_archive.name}', str(local_archive), digest,
+            size=local_archive.stat().st_size, verified=True,
+        )
+        return target
+
     bucket = bucket or oss_bucket()
     config = oss_config()
     key = f'{base_dir(config)}/releases/{version}/source/kubeasz-{version}.zip'
@@ -733,6 +846,16 @@ def ensure_kubeasz_source(release, deployment=None, bucket=None, root=None, on_p
         )
     if not preview:
         # 标记最后写：它存在就等于「这棵目录装好了」，中途崩溃留下的半成品会被下次任务重建。
+        # 外部私有仓库模式下，源码树要在落盘后立刻改写镜像地址，保证后续 ezctl 生成的
+        # 清单直接引用私有仓库（改写幂等，重复部署不会叠加）。
+        try:
+            from . import private_registry
+            registry_target = private_registry.codecare_target()
+            if registry_target.is_external:
+                private_registry.rewrite_kubeasz_tree(target, registry_target)
+        except Exception:
+            # 改写失败不阻断「源码就绪」：分发阶段会再改写一次，并在那里抛出具中文原因的错误。
+            pass
         write_marker(target / SOURCE_MARKER_NAME, {
             'release': version,
             'source_key': key,
