@@ -105,7 +105,8 @@ CHANNEL_LAYERS = {
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': os.path.join(BASE_DIR, 'db.sqlite3'),
+        # 容器化部署把 SQLite 放到挂载卷里（DJANGO_DB_PATH），避免镜像重建丢库。
+        'NAME': os.getenv('DJANGO_DB_PATH', os.path.join(BASE_DIR, 'db.sqlite3')),
         # 对应 sqlite3.connect(timeout=)：部署 Worker 与接口进程会同时写库，
         # 默认 5 秒的等待窗口偏短，这里放宽到 20 秒。注意不能写 init_command，
         # 那是 MySQL backend 的选项，SQLite backend 会把 OPTIONS 原样透传给
@@ -139,7 +140,15 @@ _cors_origins = os.getenv(
 )
 CORS_ALLOWED_ORIGINS = [origin.strip() for origin in _cors_origins.split(',') if origin.strip()]
 CORS_ALLOW_CREDENTIALS = False
-CSRF_TRUSTED_ORIGINS = ['http://127.0.0.1:5173', 'http://localhost:5173', 'http://192.168.3.172:5173']
+# 生产域名经反向代理访问时需要显式信任来源，默认只放开本地开发地址。
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        'CSRF_TRUSTED_ORIGINS',
+        'http://127.0.0.1:5173,http://localhost:5173,http://192.168.3.172:5173',
+    ).split(',')
+    if origin.strip()
+]
 
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': ['ops.authentication.JWTAuthentication'],
@@ -179,6 +188,10 @@ else:
     # 而平台绝不调用 ezdown（建这个目录的正是它），所以必须由平台自己建在固定位置：
     # 把源码解压到每次运行的工作区里，等于 ezctl 一启动就 `invalid dir` 退出 1。
     K8S_DEPLOY_KUBEASZ_ROOT = os.getenv('K8S_DEPLOY_KUBEASZ_ROOT', '/etc/kubeasz')
+    # 预置的 kubeasz 运行环境（kubelet/kubectl/etcdctl/crictl/helm 等）。
+    # 容器化部署没有可用的 docker/OSS 时，从这里直接铺进 <kubeasz_root>/bin，
+    # 免去 docker run 载体镜像那一步；留空则沿用原逻辑。
+    K8S_DEPLOY_CARRIER_BIN_DIR = os.getenv('K8S_DEPLOY_CARRIER_BIN_DIR', '')
     # 集群配置与 CA 证书的真实存放处，由 <kubeasz_root>/clusters 软链过来。放在状态根下而不是
     # kubeasz 目录里，是为了让「重解压源码」销毁不了它、工作区 TTL 也清不掉它 —— 扩容与升级
     # 必须复用同一套集群身份，重新生成一次 CA 就等于把在跑的集群踢下线。
@@ -210,6 +223,39 @@ K8S_DEPLOY_AUTOSTART_WORKER = os.getenv('K8S_DEPLOY_AUTOSTART_WORKER', 'true').l
 }
 # 工作区超过该时长且没有活动任务时由 Worker 回收。
 K8S_DEPLOY_WORKSPACE_TTL_SECONDS = int(os.getenv('K8S_DEPLOY_WORKSPACE_TTL_SECONDS', '86400'))
+
+# ---- 镜像仓库（部署集群时镜像从哪来、推到哪去） -------------------------
+# 两种模式：
+#   local    —— 平台在部署机临时起 registry:2，节点从 easzlab.io.local:5000 拉取（上游默认）；
+#   external —— 使用既有私有仓库，例如 registry.example.com/ks，镜像地址由平台改写。
+# 配置了 K8S_DEPLOY_REGISTRY_HOST 而未显式写 MODE 时按 external 处理。
+K8S_DEPLOY_REGISTRY_MODE = os.getenv('K8S_DEPLOY_REGISTRY_MODE', '').strip().lower()
+# 仓库地址（不含协议）与项目前缀（可空）。示例：registry.example.com + ks
+K8S_DEPLOY_REGISTRY_HOST = os.getenv('K8S_DEPLOY_REGISTRY_HOST', '').strip()
+K8S_DEPLOY_REGISTRY_PROJECT = os.getenv('K8S_DEPLOY_REGISTRY_PROJECT', '').strip()
+# 私有仓库多为内网自签证书，默认允许不安全连接；生产 CA 可信时设为 false。
+K8S_DEPLOY_REGISTRY_INSECURE = os.getenv('K8S_DEPLOY_REGISTRY_INSECURE', 'true').lower() in {
+    '1',
+    'true',
+    'yes',
+    'on',
+}
+# 推送凭据：只给推送用，节点侧只需能匿名/凭据拉取。
+K8S_DEPLOY_REGISTRY_USERNAME = os.getenv('K8S_DEPLOY_REGISTRY_USERNAME', '').strip()
+K8S_DEPLOY_REGISTRY_PASSWORD = os.getenv('K8S_DEPLOY_REGISTRY_PASSWORD', '')
+# 离线镜像目录：放了 docker save 产物时，分发阶段改为「本地 load → 重打 tag → 推送」，
+# 不再从 OSS 拉镜像 tar。留空表示仍从制品缓存取。
+K8S_DEPLOY_OFFLINE_IMAGES_DIR = os.getenv('K8S_DEPLOY_OFFLINE_IMAGES_DIR', '').strip()
+# 镜像已预置在私有仓库时不重复推送（内网先把镜像灌好、部署阶段只改写 kubeasz 地址）。
+K8S_DEPLOY_REGISTRY_PRELOADED = os.getenv('K8S_DEPLOY_REGISTRY_PRELOADED', 'false').lower() in {
+    '1',
+    'true',
+    'yes',
+    'on',
+}
+# 本地制品源：目录结构镜像 OSS（index.json + releases/<ver>/manifest.json + releases/<ver>/source/…），
+# 用于内网自备 kubeasz 版本（上游 OSS 上没有的版本，例如 3.7.1）。留空表示只用 OSS。
+K8S_DEPLOY_ARTIFACT_LOCAL_DIR = os.getenv('K8S_DEPLOY_ARTIFACT_LOCAL_DIR', '').strip()
 
 # 集群备份：单个归档的明文上限，超过就在上传前失败而不是把 OSS 撑爆。
 K8S_DEPLOY_BACKUP_MAX_BYTES = int(os.getenv('K8S_DEPLOY_BACKUP_MAX_BYTES', str(8 * 1024 ** 3)))

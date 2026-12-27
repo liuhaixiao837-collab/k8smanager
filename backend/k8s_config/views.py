@@ -4,7 +4,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from ops.permissions import user_organization
+from ops.permissions import AdminOnlyPermission, user_organization
 from ops.services.client_ip import request_client_ip
 from platform_logs.models import AuditLog
 
@@ -151,3 +151,69 @@ class K8sDeployOptionView(APIView):
                 for item in systems
             ],
         })
+
+class K8sRegistryConfigView(APIView):
+    """平台设置 → 私有镜像仓库：读取生效配置、保存、连通性测试与立即改写。
+
+    配置存 ``SystemSetting(key='k8s.registry')``，由
+    ``k8s_deployment.services.private_registry.codecare_target()`` 优先读取（高于环境变量），
+    保存后下一次部署即生效；``rewrite`` 用于把已解压的 kubeasz 源码立即改写到新前缀。
+    """
+
+    permission_classes = [AdminOnlyPermission]
+
+    def _payload(self):
+        """返回当前生效的仓库配置（不回显口令）。"""
+        from django.conf import settings as dj_settings
+
+        from k8s_deployment.services import private_registry
+
+        data = private_registry.codecare_target().describe()
+        data['preloaded'] = bool(getattr(dj_settings, 'K8S_DEPLOY_REGISTRY_PRELOADED', False))
+        data['artifact_local_dir'] = getattr(dj_settings, 'K8S_DEPLOY_ARTIFACT_LOCAL_DIR', '')
+        data['from_db'] = bool(private_registry.db_config())
+        return data
+
+    def get(self, request):
+        """读取当前配置。"""
+        return Response(self._payload())
+
+    def put(self, request):
+        """保存配置；口令收到掩码时保留原值。"""
+        from k8s_deployment.services import private_registry
+
+        payload = request.data.get('value') if isinstance(request.data, dict) else None
+        merged = private_registry.save_db_config(payload or request.data or {})
+        return Response({'saved': True, 'value': {k: ('********' if k == 'password' and v else v)
+                                                  for k, v in merged.items()}, **self._payload()})
+
+    def post(self, request):
+        """执行连通性测试（action=test）或立即改写 kubeasz 源码（action=rewrite）。"""
+        from django.conf import settings as dj_settings
+
+        from k8s_deployment.services import private_registry
+
+        action = str(request.data.get('action') or 'test')
+        target = private_registry.codecare_target()
+        if action == 'verify':
+            # 只读校验：确认当前环境里全部 kubeasz（已解压树 + 制品源各版本源码包）都已改写到位。
+            try:
+                return Response(private_registry.verify_all(target))
+            except private_registry.PrivateRegistryError as exc:
+                return Response({'ok': False, 'error': exc.message}, status=400)
+        if action == 'rewrite':
+            # 全量改写：当前已解压的源码树 + 本地制品源里每个版本的源码包，并逐项校验残留。
+            # 这样配置一次仓库，包括后续新增补的 kubeasz 版本在内都会指向新地址。
+            try:
+                report = private_registry.rewrite_all(target, force=bool(request.data.get('force', True)))
+            except private_registry.PrivateRegistryError as exc:
+                return Response({'ok': False, 'error': exc.message}, status=400)
+            return Response(report)
+        probed = private_registry.probe(target)
+        auth = ''
+        if probed['reachable'] and target.username:
+            try:
+                auth = private_registry.registry_login(target)
+            except private_registry.PrivateRegistryError as exc:
+                return Response({**probed, 'auth': False, 'auth_message': exc.message})
+        return Response({**probed, 'auth': bool(auth), 'auth_message': f'已通过 {auth} 登录' if auth else '未配置账号'})
